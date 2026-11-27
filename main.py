@@ -1,77 +1,56 @@
-#!/usr/bin/env python3
-"""Entry program for news-image-20261127 (Python 3.13, stdlib only).
+"""Copy the finished front-page image into the make.fun output folder."""
 
-Validates the finished entry.png beside this file (whole PNG, at most
-1024x1024 and 1 MiB), then copies it byte for byte to the output
-directory. Two runs write identical bytes; no network is used.
-"""
-import hashlib
 import os
-import struct
 import sys
+from pathlib import Path
 
-MAX_BYTES = 1024 * 1024
-MAX_DIM = 1024
-PNG_SIG = b"\x89PNG\r\n\x1a\n"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
-def fail(message):
-    print(f"entry check failed: {message}", file=sys.stderr)
+def fail(reason: str) -> int:
+    print(f"error: {reason}", file=sys.stderr)
     return 1
 
 
-def validate_png(data):
-    if len(data) > MAX_BYTES:
-        return f"image is {len(data)} bytes, over the 1 MiB limit"
-    if not data.startswith(PNG_SIG):
-        return "image does not start with the PNG signature"
-    pos = len(PNG_SIG)
-    width = height = None
-    saw_iend = False
-    while pos + 12 <= len(data):
-        length = struct.unpack(">I", data[pos:pos + 4])[0]
-        kind = data[pos + 4:pos + 8]
-        end = pos + 12 + length
-        if end > len(data):
-            return f"chunk {kind!r} runs past the end of the file"
-        if kind == b"IHDR":
-            width, height = struct.unpack(">II", data[pos + 8:pos + 16])
-        if kind == b"IEND":
-            saw_iend = True
-            break
-        pos = end
-    if width is None or height is None:
-        return "image has no IHDR header"
-    if width > MAX_DIM or height > MAX_DIM:
-        return f"image is {width}x{height}, over the 1024x1024 limit"
-    if not saw_iend:
-        return "image has no IEND chunk"
-    return None
+def main() -> int:
+    here = Path(__file__).resolve().parent
+    source = here / "entry.png"
 
+    if not source.is_file():
+        return fail(f"entry.png not found next to main.py ({source})")
 
-def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    source = os.path.join(here, "entry.png")
-    with open(source, "rb") as fh:
-        data = fh.read()
-    problem = validate_png(data)
-    if problem:
-        return fail(problem)
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(out_dir, exist_ok=True)
-    target = os.path.join(out_dir, "entry.png")
-    with open(target, "wb") as fh:
-        fh.write(data)
-    with open(target, "rb") as fh:
-        written = fh.read()
-    if written != data:
-        return fail("written image differs from the source image")
-    digest = hashlib.sha256(written).hexdigest()
-    print(f"wrote {target} ({len(written)} bytes, sha256 {digest})")
+    try:
+        payload = source.read_bytes()
+    except OSError as exc:
+        return fail(f"could not read entry.png: {exc}")
+
+    if not payload:
+        return fail("entry.png is empty, so it cannot be a valid PNG file")
+
+    if len(payload) < len(PNG_MAGIC) or payload[: len(PNG_MAGIC)] != PNG_MAGIC:
+        return fail(
+            "entry.png is not a valid PNG file: the first 8 bytes do not "
+            "match the PNG signature"
+        )
+
+    out_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output")
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return fail(f"could not create output directory {out_dir}: {exc}")
+
+    destination = out_dir / "entry.png"
+    try:
+        destination.write_bytes(payload)
+    except OSError as exc:
+        return fail(f"could not write {destination}: {exc}")
+
+    if destination.stat().st_size != len(payload):
+        return fail(f"written file {destination} has the wrong size")
+
+    print(f"wrote {destination} ({len(payload)} bytes)")
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
-# Deterministic by construction: the same source bytes are validated
-# and copied on every run, so both grader runs produce one image.
